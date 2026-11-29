@@ -1,0 +1,63 @@
+#!/bin/zsh
+# Open The Learning Hall. One command, one local site, one save.
+emulate -L zsh
+set -euo pipefail
+ROOT="${0:A:h}"
+PORT=4731
+URL="http://127.0.0.1:${PORT}/"
+LOG="$HOME/.local/share/penguin-time.log"
+PIDF="$HOME/.local/share/penguin-time.pid"
+mkdir -p "$HOME/.local/share" "$HOME/.local/bin"
+
+listening() {
+  python3 - "$PORT" <<'PY'
+import socket, sys
+s = socket.socket()
+s.settimeout(0.3)
+try:
+    sys.exit(0 if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) == 0 else 1)
+finally:
+    s.close()
+PY
+}
+
+if listening; then
+  open "$URL"
+  print -r -- "The Learning Hall is open: $URL"
+  exit 0
+fi
+
+python3 - "$ROOT/serve.py" "$PORT" "$LOG" "$PIDF" <<'PY'
+import os, sys
+script, port, log, pidf = sys.argv[1:]
+read_fd, write_fd = os.pipe()
+if os.fork() > 0:
+    os.close(write_fd)
+    pid = os.read(read_fd, 32).decode().strip()
+    os.close(read_fd)
+    with open(pidf, "w") as f:
+        f.write(pid + "\n")
+    os._exit(0)
+os.close(read_fd)
+os.setsid()
+if os.fork() > 0:
+    os._exit(0)
+os.write(write_fd, str(os.getpid()).encode())
+os.close(write_fd)
+out = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+os.dup2(out, 1)
+os.dup2(out, 2)
+inn = os.open(os.devnull, os.O_RDONLY)
+os.dup2(inn, 0)
+os.execv(sys.executable, [sys.executable, script, port])
+PY
+for i in {1..50}; do
+  if listening; then
+    open "$URL"
+    print -r -- "The Learning Hall is open: $URL"
+    exit 0
+  fi
+  sleep 0.1
+done
+print -u2 -- "penguin-time: the server did not start. See $LOG"
+exit 1
